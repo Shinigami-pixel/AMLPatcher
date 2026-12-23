@@ -23,7 +23,9 @@ object PatchEngine {
         val has32: Boolean,
         val has64: Boolean,
         val totalHits: Int,
-        val dexHits: Map<String, Int>
+        val dexHits: Map<String, Int>,
+        val totalStorage: Int,
+        val dexStorage: Map<String, Int>
     )
 
     private fun workDir(ctx: Context): File {
@@ -49,9 +51,11 @@ object PatchEngine {
         val libSizes = HashMap<String, Long>()
         val counts = HashMap<String, Int>()
         val dexHits = HashMap<String, Int>()
+        val dexStorage = HashMap<String, Int>()
         var has32 = false
         var has64 = false
         var total = 0
+        var totalStorage = 0
         for ((idx, apk) in apks.withIndex()) {
             ZipSource(apk).use { z ->
                 for (e in z.entries) {
@@ -69,7 +73,9 @@ object PatchEngine {
                         val r = DexPatcher.scan(tmp)
                         tmp.delete()
                         if (r.total > 0) dexHits["$idx:${e.name}"] = r.total
+                        if (r.storage > 0) dexStorage["$idx:${e.name}"] = r.storage
                         total += r.total
+                        totalStorage += r.storage
                         for ((k, v) in r.libs) counts[k] = (counts[k] ?: 0) + v
                     }
                 }
@@ -79,7 +85,9 @@ object PatchEngine {
             .filter { (libSizes[it.key] ?: 0L) > 0L }
             .map { Candidate(it.key, it.value, libSizes[it.key] ?: 0L) }
             .sortedByDescending { it.size }
-        return ScanResult(apks, packageName, candidates, has32, has64, total, dexHits)
+        return ScanResult(
+            apks, packageName, candidates, has32, has64, total, dexHits, totalStorage, dexStorage
+        )
     }
 
     private fun isOnly64Split(z: ZipSource): Boolean {
@@ -105,6 +113,7 @@ object PatchEngine {
         scan: ScanResult,
         target: String,
         remove64: Boolean,
+        redirect: Boolean,
         outDir: File,
         log: (String) -> Unit
     ): List<File> {
@@ -139,12 +148,13 @@ object PatchEngine {
                         if (isSignatureFile(e.name)) continue
                         if (remove64 && (e.name.startsWith("lib/arm64-v8a/") || e.name.startsWith("lib/x86_64/"))) continue
                         val hits = scan.dexHits["$i:${e.name}"] ?: 0
-                        if (DEX_RE.matches(e.name) && hits > 0) {
-                            log("Patching ${e.name}: $hits call site(s)")
+                        val storage = if (redirect) (scan.dexStorage["$i:${e.name}"] ?: 0) else 0
+                        if (DEX_RE.matches(e.name) && (hits > 0 || storage > 0)) {
+                            log("Patching ${e.name}: $hits loadLibrary, $storage storage call site(s)")
                             val inF = File(work, "in.dex")
                             val outF = File(work, "out.dex")
                             src.extractTo(e, inF)
-                            DexPatcher.rewrite(inF, outF)
+                            DexPatcher.rewrite(inF, outF, redirect)
                             w.addData(e.name, outF.readBytes(), false, e)
                             inF.delete()
                             outF.delete()

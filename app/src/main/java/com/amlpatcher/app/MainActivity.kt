@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var libSpinner: Spinner
     private lateinit var remove64: CheckBox
+    private lateinit var redirectBox: CheckBox
     private lateinit var patchBtn: Button
     private lateinit var uninstallBtn: Button
     private lateinit var installBtn: Button
@@ -93,6 +94,12 @@ class MainActivity : Activity() {
         remove64.visibility = View.GONE
         root.addView(remove64)
 
+        redirectBox = CheckBox(this)
+        redirectBox.text = "Load game data and OBB from /storage/emulated/0/Android_unprotected/ (data/ and obb/)"
+        redirectBox.isChecked = true
+        redirectBox.visibility = View.GONE
+        root.addView(redirectBox)
+
         patchBtn = button("Patch") { doPatch() }
         patchBtn.visibility = View.GONE
         root.addView(patchBtn)
@@ -143,6 +150,7 @@ class MainActivity : Activity() {
         outputs = emptyList()
         libSpinner.visibility = View.GONE
         remove64.visibility = View.GONE
+        redirectBox.visibility = View.GONE
         patchBtn.visibility = View.GONE
         uninstallBtn.visibility = View.GONE
         installBtn.visibility = View.GONE
@@ -252,8 +260,32 @@ class MainActivity : Activity() {
         libSpinner.setSelection(0)
         libSpinner.visibility = View.VISIBLE
         remove64.visibility = if (r.has64) View.VISIBLE else View.GONE
+        redirectBox.visibility = View.VISIBLE
+        log("Storage call sites that can be redirected: ${r.totalStorage}")
+        storageWarning(r)
         patchBtn.visibility = View.VISIBLE
         log("Pick the game's main library (largest is preselected) and tap Patch.")
+    }
+
+    /** Android 11+ blocks apps targeting API 30+ from /storage/emulated/0/<folder> without all-files access. */
+    private fun storageWarning(r: PatchEngine.ScanResult) {
+        try {
+            val pi = packageManager.getPackageArchiveInfo(r.apks[0].path, PackageManager.GET_PERMISSIONS)
+                ?: return
+            val target = pi.applicationInfo?.targetSdkVersion ?: return
+            val perms = pi.requestedPermissions?.toList() ?: emptyList()
+            val hasAll = perms.contains("android.permission.MANAGE_EXTERNAL_STORAGE")
+            if (target >= 30 && !hasAll) {
+                log("Warning: this app targets API $target and does not request all-files access. " +
+                    "On Android 11+ it may not be able to read Android_unprotected. " +
+                    "Games targeting API 29 or lower normally can.")
+            } else {
+                log("Target API $target. Storage access looks fine for Android_unprotected" +
+                    (if (hasAll) " (all-files access requested)." else "."))
+            }
+        } catch (e: Throwable) {
+            // best effort only
+        }
     }
 
     // ------------------------------------------------------------ patch
@@ -263,12 +295,13 @@ class MainActivity : Activity() {
         if (busy) return
         val target = r.candidates[libSpinner.selectedItemPosition].lib
         val strip = remove64.visibility == View.VISIBLE && remove64.isChecked
+        val redirect = redirectBox.isChecked
         val outDir = File(getExternalFilesDir("patched"), r.packageName)
         busy = true
         patchBtn.isEnabled = false
         Thread {
             try {
-                val files = PatchEngine.patch(this, r, target, strip, outDir) { m -> runOnUiThread { log(m) } }
+                val files = PatchEngine.patch(this, r, target, strip, redirect, outDir) { m -> runOnUiThread { log(m) } }
                 runOnUiThread {
                     outputs = files
                     log("Done. Patched files are in " + outDir.path)
